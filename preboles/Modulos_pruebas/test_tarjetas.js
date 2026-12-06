@@ -22,6 +22,27 @@
      - mountObservatoryCardView()
      - refreshCardProbabilities()
    ============================================================================ */
+
+const LOCALIDADES_ML = new Set([
+    'mejillones',
+    'vallenar',
+    'la serena',
+    'rapa nui',
+    'valparaiso',
+    'santiago',
+    'san antonio',
+    'el quisco',
+    'san fernando',
+    'pichilemu',
+    'curico',
+    'concepcion',
+    'puerto williams'
+]);
+
+let pronosticosAPI = [];
+/* Datos necesarios para la llamada a la API REST deesarrollada */
+const API_URL = 'http://127.0.0.1:8000';
+
 (function () {
     'use strict';
 
@@ -237,6 +258,61 @@
     // Pinta la tarjeta según window.cardPredictionMode. Nunca toca
     // .city-name ni .city-region — esos ya quedaron fijos al crear la tarjeta.
     function applyProbabilityToCard(card, probs) {
+        
+        const nombreCiudad = normalizarNombre(card.dataset.cityName);
+        const esModeloML = LOCALIDADES_ML.has(nombreCiudad);
+
+        if (esModeloML) {
+            // Determinar si estamos consultando amanecer o atardecer
+            const tipoArrebol = window.cardPredictionMode === 'sunrise' ? 0 : 1;
+
+            // Buscar el pronóstico correspondiente a la ciudad y momento
+            const pronosticos = pronosticosAPI.filter(p =>
+                normalizarNombre(p.nombre_ubicacion) === nombreCiudad &&
+                p.tipo_arrebol === tipoArrebol
+            )
+            .sort((a,b) =>
+                new Date(a.fecha_hora) - new Date(b.fecha_hora)
+            );
+
+            if (!pronosticos) {
+                // Aquí mostraríamos "Sin pronóstico disponible"
+                showCardError(card);
+                return;
+            }
+
+            const probabilidades = pronosticos.map(
+                p => toPercent(Number(p.prob))
+            );
+
+            const horas = pronosticos.map(
+                p => formatTime(p.fecha_hora)
+            );
+
+            const value = probabilidades.join(' - ');
+            const time = horas.join(' - ');
+
+            card.querySelector('.probability-value').textContent = value;
+
+            const timeRow = card.querySelector('.time-row');
+
+            if (timeRow) {
+                timeRow.textContent = `🕐 ${time}`;
+            }
+
+            // Aquí puedes incorporar los estilos de probabilidad
+            //const bar = card.querySelector('.probability-bar');
+            //if (bar) bar.style.width = `${value ?? 0}%`;
+
+            //const styles = getProbabilityStyles((value ?? 0) / 100);
+
+            //card.style.background = styles.background;
+            //card.style.border = styles.border || '';
+            //card.style.boxShadow = styles.boxShadow || 'none';
+
+            return;
+        }
+
         const prediction = getMomentPrediction(probs);
         const moment = getMomentData(probs);
 
@@ -289,6 +365,64 @@
     // ============================================================================
     // OBTENCIÓN DE PROBABILIDADES
     // ============================================================================
+    // Normaliza los nombres de las ubicaciones para que Valparaíso y valparaiso sean iguales
+    function normalizarNombre(nombre) {
+        return nombre
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+        .toLowerCase();
+    }
+
+    // Consulta a la API
+    async function obtenerPronosticosAPI() {
+        const fechaSeleccionada = window.timeUtils.getQueryDate();
+
+        const fecha = [
+            fechaSeleccionada.getFullYear(),
+            String(fechaSeleccionada.getMonth() + 1).padStart(2, '0'),
+            String(fechaSeleccionada.getDate()).padStart(2, '0')
+        ].join('-');
+
+        const response = await fetch(
+            `${API_URL}/pronosticos/?fecha=${fecha}`
+        );
+
+        if (!response.ok) {
+            throw new Error(`Error HTTP: ${response.status}`);
+        }
+
+        const data = await response.json();
+
+        return data.pronosticos;
+    }
+
+    // Ejemplo de adaptación de respueta de API a lo que hay en verdad en Préboles
+    function adaptarPronosticos(data) {
+        const probs = {
+            sunrise: null,
+            sunset: null,
+            sunriseMoment: null,
+            sunsetMoment: null
+        };
+
+        data.pronosticos.forEach(p => {
+            if (p.tipo_arrebol === 0) {
+                probs.sunrise = {
+                    probability: p.prob
+                };
+                probs.sunriseMoment = p.fecha_hora
+            }
+
+            if (p.tipo_arrebol === 1) {
+                probs.sunset = {
+                    probability: p.prob
+                };
+                probs.sunsetMoment = p.fecha_hora
+            }
+        });
+        return probs;
+    }
 
     async function computeCardProbability(info) {
         if (!window.PrebolesPredictor?.getProbabilities) {
@@ -384,6 +518,7 @@
         }
 
         try {
+            pronosticosAPI = await obtenerPronosticosAPI();
             await loadCardsInBatches(cities, '#cityMenu', null);
         } finally {
             isLoadingCities = false;
